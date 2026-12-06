@@ -154,6 +154,17 @@ public struct InAppCampaign: Codable {
     /// that as "do not display" rather than showing an empty container: a blank
     /// modal the user has to dismiss is worse than no message, and counting an
     /// impression for it inflates the campaign's reach.
+    /**
+     The server marked this HTML message as containing custom code (`customCode`
+     in its content). Joryio's message view runs that code only when the app
+     set both `allowHtmlJsInAppMessages` and `allowCustomScriptsInAppMessages`;
+     a host renderer that draws HTML itself decides for its own web view, and
+     receives such a message only when it declared `content.script`.
+     */
+    public var customCode: Bool {
+        contentPayload?.kind == "html" && contentPayload?.customCode == true
+    }
+
     public var content: InAppContent? {
         guard let c = contentPayload else { return nil }
         switch c.kind {
@@ -249,6 +260,11 @@ public struct InAppCampaign: Codable {
         /// Widest the message may be, in points. Sent for `modal` and
         /// `slideup`; read through `InAppCampaign.maxWidth`.
         public let maxWidth: Double?
+        /// The server marked this HTML message as containing custom code
+        /// (author scripts, `on*` handlers, `javascript:` links, frames off
+        /// the embed allow-list). Absent means false. Read through
+        /// `InAppCampaign.customCode`.
+        public let customCode: Bool
 
         // kind = "native"
         public let title: String?
@@ -277,6 +293,7 @@ public struct InAppCampaign: Codable {
             html = try? c.decode(String.self, forKey: .html)
             css = try? c.decode(String.self, forKey: .css)
             maxWidth = try? c.decode(Double.self, forKey: .maxWidth)
+            customCode = ((try? c.decodeIfPresent(Bool.self, forKey: .customCode)) ?? nil) ?? false
             title = try? c.decode(String.self, forKey: .title)
             body = try? c.decode(String.self, forKey: .body)
             imageUrl = try? c.decode(String.self, forKey: .imageUrl)
@@ -287,7 +304,7 @@ public struct InAppCampaign: Codable {
         }
 
         enum CodingKeys: String, CodingKey {
-            case kind, html, css, maxWidth, title, body, imageUrl, buttons, closeButton, backdropDismissible, style
+            case kind, html, css, maxWidth, customCode, title, body, imageUrl, buttons, closeButton, backdropDismissible, style
         }
     }
 
@@ -707,11 +724,66 @@ struct InAppFormSubmitRequest: Encodable {
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(campaignId, forKey: .campaignId)
+        try c.encodeIfPresent(campaignId, forKey: .campaignId)
         try c.encodeIfPresent(userId, forKey: .userId)
         try c.encode(anonymousId, forKey: .anonymousId)
         try c.encodeIfPresent(formToken, forKey: .formToken)
         try c.encode(values, forKey: .values)
+    }
+}
+
+/// A play of a message's game block (BACKLOG D586). The campaign, variant
+/// and person are the DELIVERY TOKEN's; the identity is there for SDK
+/// Authentication. Same fields as the web SDK and Android.
+struct InAppGamePlayRequest: Encodable {
+    let deliveryToken: String
+    let gameId: String
+    /// One per message document: a retry of the same play answers the same prize.
+    let playId: String
+    /// For logs only (the token names what is played). A placement item's
+    /// play leaves it out: its id is not always a campaign id (a journey
+    /// item's is longer than the route takes), as on web.
+    let campaignId: String?
+    let userId: String?
+    let anonymousId: String
+
+    private enum CodingKeys: String, CodingKey { case deliveryToken, gameId, playId, campaignId, userId, anonymousId }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(deliveryToken, forKey: .deliveryToken)
+        try c.encode(gameId, forKey: .gameId)
+        try c.encode(playId, forKey: .playId)
+        try c.encodeIfPresent(campaignId, forKey: .campaignId)
+        try c.encodeIfPresent(userId, forKey: .userId)
+        try c.encode(anonymousId, forKey: .anonymousId)
+    }
+}
+
+/// The server's draw for a game block, handed to the message runtime as it is.
+public struct InAppGamePlayResponse: Codable {
+    public let ok: Bool
+    public let playId: String?
+    public let prizeId: String?
+    /// The prize's index: the segment the wheel stops on.
+    public let segment: Int?
+    public let win: Bool?
+    public let code: String?
+    public let alreadyPlayed: Bool?
+    /// sold_out, play_id_taken, not_available, expired, busy, invalid; network and unavailable on the device.
+    public let reason: String?
+    public let message: String?
+
+    public init(ok: Bool, playId: String? = nil, prizeId: String? = nil, segment: Int? = nil, win: Bool? = nil, code: String? = nil, alreadyPlayed: Bool? = nil, reason: String? = nil, message: String? = nil) {
+        self.ok = ok
+        self.playId = playId
+        self.prizeId = prizeId
+        self.segment = segment
+        self.win = win
+        self.code = code
+        self.alreadyPlayed = alreadyPlayed
+        self.reason = reason
+        self.message = message
     }
 }
 

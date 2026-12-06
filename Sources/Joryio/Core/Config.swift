@@ -1,7 +1,7 @@
 import Foundation
 
 /// SDK version
-public let SDK_VERSION = "1.4.0-beta.16"
+public let SDK_VERSION = "1.5.0-beta.1"
 
 /// Default configuration constants
 public struct ConfigDefaults {
@@ -54,6 +54,25 @@ public struct InAppConfig {
     /// still display. Only HTML campaigns are skipped.
     public let allowHtmlJsInAppMessages: Bool
 
+    /// Let author scripts in an HTML in-app message run. OFF BY DEFAULT, and
+    /// effective only together with `allowHtmlJsInAppMessages`.
+    ///
+    /// Two switches must both be on before any author code runs: this one,
+    /// in the app, and the workspace setting "Allow custom code in in-app
+    /// messages" on the server. The server marks a message that contains
+    /// custom code (`customCode` in its content) and serves it only to an app
+    /// that reports `content.script` - which this build does only with both
+    /// SDK flags on. Such a message is then shown with a relaxed policy:
+    /// its scripts run, it may use the network (`connect-src https:`) and
+    /// embed frames from any https origin, in a web view with its own
+    /// non-persistent website data store (no access to the app's cookies or
+    /// web storage). The SDK bridge (`joryioBridge`) works as before and is
+    /// the only way into the app. Every other message keeps the strict
+    /// policy. Same name on every SDK. Also required when your own renderer
+    /// draws messages (`setInAppMessageCallback(_:capabilities:)`): a declared
+    /// `content.script` is sent only with this and `allowHtmlJsInAppMessages` on.
+    public let allowCustomScriptsInAppMessages: Bool
+
     /// Minimum seconds between AUTOMATIC campaign syncs (launch and every
     /// foreground). Syncs the SDK forces because the answer just changed -
     /// identify, reset, a watched attribute, a push tap - are not throttled.
@@ -93,11 +112,13 @@ public struct InAppConfig {
         onMessageDisplay: ((InAppMessage) -> Void)? = nil,
         onMessageClick: ((InAppMessage, String) -> Void)? = nil,
         onMessageDismiss: ((InAppMessage) -> Void)? = nil,
-        holdInAppMessagesForHandler: Bool = false
+        holdInAppMessagesForHandler: Bool = false,
+        allowCustomScriptsInAppMessages: Bool = false
     ) {
         self.enabled = enabled
         self.holdInAppMessagesForHandler = holdInAppMessagesForHandler
         self.allowHtmlJsInAppMessages = allowHtmlJsInAppMessages
+        self.allowCustomScriptsInAppMessages = allowCustomScriptsInAppMessages
         self.syncInterval = syncInterval
         self.onMessageDisplay = onMessageDisplay
         self.onMessageClick = onMessageClick

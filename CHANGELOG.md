@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.0 - 2026-12-06
+
+### Added
+
+- **Countdown blocks** in HTML in-app messages and `PlacementView` items (needs `allowHtmlJsInAppMessages`). A block ends at a fixed time, or a set time after the person first sees it. The SDK updates it every second and, when time is up, hides the block, shows its "ended" text or closes the message, as set in the editor. For a countdown that starts on first view, the first-seen time is kept in the app's own storage - `UserDefaults` key `io.joryio.sdk.countdownSeen`, at most 200 blocks, the oldest dropped first - until the app's data is cleared, so the person sees the same deadline every time. Older SDK versions show the message without the block - never with frozen digits.
+- **Game blocks** - spin the wheel, scratch card, pick a gift and mystery discount - in in-app messages, journey in-app steps and `PlacementView` items (needs `allowHtmlJsInAppMessages`). The prize, the wheel's segment and any coupon code come from the server, never from the message. A game that is sold out, ended, not available, not eligible or over its play limit shows the message's own text and disables the play button. With the switch off nothing changes. New for apps that draw messages or placements themselves: `Joryio.shared.playInAppGame(campaignId:gameId:playId:)` (never throws), `PlacementItem.playGame(gameId:playId:)`, and `Joryio.shared.setPlacementCapabilities(_:)` to declare whether your own placement UI plays games (`nil` = the SDK's views).
+- **Embeds** in in-app messages and `PlacementView` items: an `<iframe>` from YouTube (including youtube-nocookie), Vimeo, Wistia, Loom, Spotify or Google Maps plays inside the message, and embedded players can go full screen (iOS 15.4 and later).
+- **Custom code, opt-in**: new `InAppConfig(allowCustomScriptsInAppMessages:)` (default `false`, needs `allowHtmlJsInAppMessages`). With it on, a message or placement item that was saved with custom code runs its own scripts in a web view with a non-persistent data store; it may connect to and embed any https address. `PlacementContent.customCode` tells you which items carry custom code. The bridge ignores messages from frames other than the message itself.
+- `JoryioPlacementVisibility` in `JoryioUI`: viewability for a placement item your app draws itself from `getPlacements`. `JoryioPlacementVisibility.track(item, view:)` calls `item.markDisplayed()` once at least half of the view has been inside its window for one second with the app active - the same rule `PlacementView` and the card feed use. In SwiftUI: `.joryioPlacementVisibility(item)`. `track(placement, view:)` reports a held-out person's empty spot; `cancel()` stops tracking early.
+
+### Fixed
+
+- A video in an in-app HTML message or a placement's HTML item plays inside the message on iPhone instead of jumping to full screen. Media with sound never starts without a tap; the Video block's muted autoplay may start by itself.
+
 ## 1.4.0 - 2026-11-18
 
 Fixed (1.4.0-beta.16): an event tracked just before `optOut()` is handled the same way every time - dropped, unless a request carrying it had already started when `optOut()` was called. Two windows let it through: `track()` on one thread and `optOut()` on another could insert the event after the opt-out had cleared the queue, where it waited to go out with the next `optIn()` (Android already discarded it); and a flush that had taken its batch before the opt-out sent it when an `optIn()` followed at once. The queue now has a clear generation, read when the event is tracked and when a batch is taken, as on Android and web. No wire changes.

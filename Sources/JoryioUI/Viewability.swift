@@ -42,6 +42,15 @@ final class ViewabilityTracker {
     }
 
     private var trackers: [Tracker] = []
+    /// Whether the app is in the foreground (injected by tests).
+    private let isActive: () -> Bool
+
+    init(isActive: @escaping () -> Bool = { UIApplication.shared.applicationState == .active }) {
+        self.isActive = isActive
+    }
+
+    /// True once every target has reported (or none is left): the owner can stop its timer.
+    var finished: Bool { trackers.allSatisfy { $0.done || $0.target == nil } }
 
     func add(_ target: UIView, _ onViewable: @escaping () -> Void) {
         trackers.append(Tracker(target, onViewable))
@@ -52,9 +61,8 @@ final class ViewabilityTracker {
     /// The view left the window: every dwell starts again.
     func resetDwell() { trackers.forEach { $0.since = nil } }
 
-    func tick() {
-        let active = UIApplication.shared.applicationState == .active
-        let now = Date()
+    func tick(now: Date = Date()) {
+        let active = isActive()
         for t in trackers where !t.done {
             guard let target = t.target, active, JoryioViewability.visibleFraction(target) >= Placements.PLACEMENT_VIEWABLE_FRACTION else {
                 t.since = nil

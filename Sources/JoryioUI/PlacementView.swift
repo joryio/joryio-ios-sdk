@@ -20,7 +20,8 @@ import Joryio
 
  The SDK fills it for the signed-in person, draws native items as a card and
  HTML items (delivered only with `allowHtmlJsInAppMessages`) in a web view
- with no script, measures viewability - at least
+ that runs only the SDK's own bootstrap - a game block plays there, nothing
+ the author wrote runs (BACKLOG D586) - measures viewability - at least
  `Placements.PLACEMENT_VIEWABLE_FRACTION` of an item inside the window for
  `InAppDisplay.IN_APP_DISPLAY_DWELL_MS` while the app is active - and reports
  impressions, clicks and dismissals. A held-out person sees nothing and the
@@ -410,21 +411,108 @@ public final class PlacementView: UIView, PlacementHost {
         }
     }
 
-    /// HTML without script: the document draws, links open outside (and count as clicks).
+    /**
+     An HTML item. Without `placementViewsRunScript` (the app's
+     `allowHtmlJsInAppMessages`): no script at all - the document draws, links
+     open outside (and count as clicks), nothing in it runs. With it (BACKLOG
+     D586): JavaScript is on for the SDK's injected bootstrap only - the
+     document's CSP is `script-src 'none'`, so nothing the author wrote runs,
+     as in an in-app message - which carries the shared game runtime
+     (`InAppWebMessageView.gameScript`) and a `joryioBridge.playGame` that
+     plays through `PlacementItem.playGame`, the item's delivery token, as the
+     web SDK's placement frame does. Either way: links count and open
+     outside, no origin (no file or same-origin reach), media only after a tap.
+     */
     private func htmlView(_ item: PlacementItem, _ content: PlacementContent) -> UIView {
         let config = WKWebViewConfiguration()
-        config.defaultWebpagePreferences.allowsContentJavaScript = false
+        // Videos play inside the message; sound only after a tap (D507).
+        JoryioWebMedia.configure(config)
+        let runScript = Joryio.shared.placementViewsRunScript
+        config.defaultWebpagePreferences.allowsContentJavaScript = runScript
+        // Custom code (BACKLOG D590): an item the server marked `customCode`,
+        // in an app with BOTH switches on, runs its author scripts under the
+        // custom-code policy - in a data store of its own, never the app's
+        // shared web cookies or storage. Anything else stays strict.
+        let customCode = Self.runsCustomCode(content, allowCustomScripts: runScript && Joryio.shared.inAppCustomScriptsAllowed)
+        if customCode {
+            config.websiteDataStore = .nonPersistent()
+        }
+        if runScript {
+            config.userContentController.add(PlacementGameBridge(item), name: InAppWebMessageView.bridgeName)
+            config.userContentController.addUserScript(
+                WKUserScript(source: Self.placementBootstrap(), injectionTime: .atDocumentEnd, forMainFrameOnly: true)
+            )
+        }
         let web = PlacementWebView(frame: .zero, configuration: config)
+        web.customCode = customCode
         web.onLink = { [weak self, weak item] url in
             item?.markClicked(elementId: "link_click")
             self?.open(url, item)
         }
-        let css = (content.css ?? "").replacingOccurrences(of: "</", with: "<\\/")
-        let doc = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
-            + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https: data:; font-src https: data:; media-src https: data:; form-action 'none'; base-uri 'none'\">"
-            + "<style>html,body{margin:0;padding:0}img,video{max-width:100%;height:auto}\(css)</style></head><body>\(content.html ?? "")</body></html>"
-        web.loadHTMLString(doc, baseURL: nil)
+        web.loadHTMLString(Self.placementDocument(content, customCode: customCode), baseURL: nil)
         return web
+    }
+
+    /// Does this item run its own scripts here? Only an HTML item the server marked `customCode`, with both app switches on.
+    static func runsCustomCode(_ content: PlacementContent, allowCustomScripts: Bool) -> Bool {
+        allowCustomScripts && content.kind == "html" && content.customCode
+    }
+
+    /// An HTML item's document: `script-src 'none'` - the bootstrap is a WKUserScript, which the CSP does not cover.
+    /// Frames only from the embed allow-list (JoryioWebPolicy.embedFrameSrc, the same text).
+    /// An embedded player needs JavaScript, so it plays where the app allows HTML JS (`placementViewsRunScript`).
+    /// Custom code (D590, `runsCustomCode`): the message view's custom-code policy instead - the same text as every SDK.
+    static func placementDocument(_ content: PlacementContent, customCode: Bool = false) -> String {
+        let css = (content.css ?? "").replacingOccurrences(of: "</", with: "<\\/")
+        let head = "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        if customCode {
+            return head + JoryioWebPolicy.meta(InAppWebMessageView.customCodePolicy)
+                + "<style>html,body{margin:0;padding:0}img,video{max-width:100%;height:auto}\(css)</style></head><body>\(content.html ?? "")</body></html>"
+        }
+        return head
+            + "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https: data:; font-src https: data:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://fast.wistia.net https://fast.wistia.com https://www.loom.com https://open.spotify.com https://www.google.com/maps/ https://maps.google.com; media-src https: data:; connect-src 'none'; form-action 'none'; base-uri 'none'\">"
+            + "<style>html,body{margin:0;padding:0}img,video{max-width:100%;height:auto}\(css)</style></head><body>\(content.html ?? "")</body></html>"
+    }
+
+    /**
+     The item's bootstrap (BACKLOG D586): `joryioBridge.playGame` over the
+     message handler, through the same promise table as an in-app message's
+     (`post('playGame', {requestId, gameId, playId})`), then the shared game
+     runtime.
+     */
+    static func placementBootstrap() -> String {
+        let bridge = InAppWebMessageView.bridgeName
+        let seen = JoryioCountdownSeen.shared.snapshotJSON()
+        return """
+        (function(){
+          function post(method, args) {
+            try { window.webkit.messageHandlers.\(bridge).postMessage({method: method, args: args || {}}); } catch (e) {}
+          }
+          var pending = {}, seq = 0, SEEN = \(seen);
+          window.__joryioFormResult = function(id, result) {
+            var p = pending[id]; delete pending[id];
+            if (p) { p(result || {ok: false}); }
+          };
+          window.\(bridge) = {
+            playGame: function(gameId, playId){
+              return new Promise(function(resolve){
+                var id = 'g' + (++seq);
+                pending[id] = resolve;
+                post('playGame', {requestId: id, gameId: String(gameId || ''), playId: String(playId || '')});
+              });
+            },
+            countdownSeen: function(key, now){
+              var k = String(key || '');
+              if (SEEN[k] > 0) return SEEN[k];
+              SEEN[k] = now;
+              post('countdownSeen', {key: k, at: now});
+              return now;
+            }
+          };
+          \(InAppWebMessageView.gameScript)
+          \(InAppWebMessageView.countdownScript)
+        })();
+        """
     }
 
     // MARK: Viewability
@@ -472,9 +560,46 @@ private extension UIFont {
     }
 }
 
-/// A script-free web view that sizes to its document and hands links out.
+/**
+ The message handler of an HTML item's bootstrap (BACKLOG D586): `playGame`,
+ answered into the document's promise table, and a countdown block's
+ first-seen time (`countdownSeen`, BACKLOG D613), stored by the app. Weak to the item (and to
+ the web view through the message), so the configuration's strong hold on
+ the handler is no retain cycle.
+ */
+final class PlacementGameBridge: NSObject, WKScriptMessageHandler {
+    weak var item: PlacementItem?
+    init(_ item: PlacementItem) { self.item = item }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        // The main document only: the handler is visible to every frame, an embedded player's included.
+        guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any], let args = body["args"] as? [String: Any] else { return }
+        // A countdown block's first-seen time (BACKLOG D613): stored by the app.
+        if body["method"] as? String == "countdownSeen" {
+            if let key = args["key"] as? String, let at = args["at"] as? NSNumber { JoryioCountdownSeen.shared.record(key: key, at: at.doubleValue) }
+            return
+        }
+        guard body["method"] as? String == "playGame", let requestId = args["requestId"] as? String else { return }
+        let gameId = (args["gameId"] as? String) ?? ""
+        let playId = (args["playId"] as? String) ?? ""
+        weak var web = message.webView
+        guard let item else { return }
+        // A play is the person's tap on the item: a click, as the web frame reports it.
+        item.markClicked()
+        Task { [weak item] in
+            let result = await item?.playGame(gameId: gameId, playId: playId) ?? InAppGamePlayResponse(ok: false, reason: "unavailable")
+            guard let data = try? JSONEncoder().encode(result), let json = String(data: data, encoding: .utf8) else { return }
+            let id = requestId.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+            await MainActor.run { web?.evaluateJavaScript("window.__joryioFormResult('\(id)', \(json));", completionHandler: nil) }
+        }
+    }
+}
+
+/// A web view (script-free unless the app allows HTML JS) that sizes to its document and hands links out.
 final class PlacementWebView: WKWebView, WKNavigationDelegate {
     var onLink: ((URL) -> Void)?
+    /// The item runs custom code (D590): any https sub-frame may load, as in a custom-code message.
+    var customCode = false
     private var height: CGFloat = 0
 
     override init(frame: CGRect, configuration: WKWebViewConfiguration) {
@@ -502,18 +627,29 @@ final class PlacementWebView: WKWebView, WKNavigationDelegate {
     private var loadedDocument = false
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-        decisionHandler(Self.policy(for: action.navigationType, url: action.request.url, isMainFrame: action.targetFrame?.isMainFrame ?? false, loadedDocument: &loadedDocument, onLink: onLink))
+        let target = action.targetFrame
+        decisionHandler(Self.policy(
+            for: action.navigationType, url: action.request.url, isMainFrame: target?.isMainFrame ?? false,
+            loadedDocument: &loadedDocument, onLink: onLink,
+            isSubframe: target != nil && target?.isMainFrame == false,
+            customCode: customCode
+        ))
     }
 
     /**
      The navigation rule, testable without a web view: the first main-frame
      load of about:blank (our loadHTMLString) is allowed once; a tap on a link
      counts as a click and opens outside (PlacementView applies the http(s)
-     rule); everything else - a meta refresh, a form, a redirect - is cancelled.
+     rule); an iframe of the item may load an embed on the allow-list
+     (JoryioWebPolicy; any https frame for a custom-code item, D590);
+     everything else - a meta refresh, a form, a redirect - is cancelled.
      */
-    static func policy(for type: WKNavigationType, url: URL?, isMainFrame: Bool, loadedDocument: inout Bool, onLink: ((URL) -> Void)?) -> WKNavigationActionPolicy {
+    static func policy(for type: WKNavigationType, url: URL?, isMainFrame: Bool, loadedDocument: inout Bool, onLink: ((URL) -> Void)?, isSubframe: Bool = false, customCode: Bool = false) -> WKNavigationActionPolicy {
         if !loadedDocument, isMainFrame, type == .other, url?.absoluteString == "about:blank" {
             loadedDocument = true
+            return .allow
+        }
+        if isSubframe, JoryioWebPolicy.allowsSubframe(url, customCode: customCode) {
             return .allow
         }
         if type == .linkActivated, let url {

@@ -28,7 +28,20 @@ import Joryio
 final class InAppWebMessageView: BaseMessageView {
     /// Bridge name. Must match the web SDK and Android, or authored templates
     /// that call `joryioBridge.closeMessage(...)` silently do nothing.
-    private static let bridgeName = "joryioBridge"
+    static let bridgeName = "joryioBridge"
+
+    /// Game blocks (BACKLOG D586): the same script as the web SDK's
+    /// inapp-game-script.ts, byte for byte (the backend parity suite checks).
+    /// One copy on iOS: the message shim and PlacementView's both inject it.
+    static let gameScript = "/*jry-game*/(function(){var R=document.documentElement,PID='';function pid(){if(!PID){var a='',c='abcdefghijklmnopqrstuvwxyz0123456789',i;try{var b=new Uint8Array(24);crypto.getRandomValues(b);for(i=0;i<b.length;i++)a+=c.charAt(b[i]%36)}catch(x){for(i=0;i<24;i++)a+=c.charAt(Math.floor(Math.random()*36))}PID='g'+a}return PID}function up(el,attr){while(el&&el.getAttribute&&!el.hasAttribute(attr))el=el.parentNode;return el&&el.getAttribute?el:null}function fail(why){var end=',sold_out,expired,not_available,not_eligible,limit_reached,'.indexOf(','+why+',')>=0;R.setAttribute('data-jry-game-state',end?'ended':'error');R.setAttribute('data-jry-game-error',why||'error');if(end){var b=document.querySelectorAll('[data-jry-game-play]');for(var k=0;k<b.length;k++){b[k].setAttribute('disabled','');b[k].setAttribute('aria-disabled','true')}}}document.addEventListener('click',function(e){var el=up(e.target,'data-jry-game-play');if(!el)return;var g=up(el,'data-jry-game');if(!g)return;e.preventDefault();var st=R.getAttribute('data-jry-game-state');if(st&&st!=='error')return;var pick=el.getAttribute('data-jry-game-pick');if(pick)R.setAttribute('data-jry-game-pick',pick);R.setAttribute('data-jry-game-state','playing');R.removeAttribute('data-jry-game-error');var ms=parseInt(g.getAttribute('data-jry-game-ms'),10)||0;var b=window.joryioBridge,p=null;try{p=b&&typeof b.playGame==='function'?b.playGame(g.getAttribute('data-jry-game'),pid()):null}catch(x){}if(!p||typeof p.then!=='function'){fail('unavailable');return}p.then(function(r){if(!r||!r.ok){fail(r&&r.reason);return}R.setAttribute('data-jry-game-segment',String(r.segment));R.setAttribute('data-jry-game-result',r.win?'win':'lose');if(r.prizeId)R.setAttribute('data-jry-game-prize',String(r.prizeId));var l=document.querySelectorAll('[data-jry-game-code]');for(var i=0;i<l.length;i++)l[i].textContent=r.code||'';setTimeout(function(){R.setAttribute('data-jry-game-state','done')},ms)},function(){fail('network')})},true)})();/*/jry-game*/"
+
+    /// Countdown blocks (BACKLOG D613): the same script as the web SDK's
+    /// inapp-countdown-script.ts, byte for byte (the backend parity suite
+    /// checks). One copy on iOS: the message shim and PlacementView's both
+    /// inject it. An evergreen block's first-seen time comes from the
+    /// bridge's `countdownSeen` (JoryioCountdownSeen): the message document
+    /// has no storage of its own.
+    static let countdownScript = "/*jry-countdown*/(function(){var M={},T=null;function seen(k,n){var b=window.joryioBridge,v;try{if(b&&typeof b.countdownSeen==='function'){v=Number(b.countdownSeen(k,n));if(v>0)return v}}catch(x){}try{var s=window.localStorage,i='jry-cd:'+k;v=Number(s.getItem(i));if(v>0)return v;s.setItem(i,String(n));return n}catch(x){}if(!M[k])M[k]=n;return M[k]}function q(e,s){return e.querySelector(s)}function show(e,on){if(e)e.style.display=on?'':'none'}function p2(n){return n<10?'0'+n:String(n)}function endOf(el,now){var e=Date.parse(el.getAttribute('data-jry-cd-end')||'');if(e===e)return e;if(el.hasAttribute('data-jry-cd-end'))return NaN;var d=parseInt(el.getAttribute('data-jry-cd-for'),10);return d>0?seen(el.getAttribute('data-jry-countdown')||'cd',now)+d*1000:NaN}function over(el){el.setAttribute('data-jry-cd-state','ended');var a=el.getAttribute('data-jry-cd-ended'),d=q(el,'[data-jry-cd-done]');show(q(el,'[data-jry-cd-live]'),false);if(a==='text'&&d){show(d,true);return}el.style.display='none';if(a!=='close')return;var b=window.joryioBridge,s=el.closest?el.closest('section'):null;if(b&&typeof b.closeMessage==='function'){try{b.closeMessage()}catch(x){}}else if(s)s.style.display='none'}function draw(el,now){if(el.__jryEnd===undefined)el.__jryEnd=endOf(el,now);var E=el.__jryEnd;if(E!==E)return false;var r=Math.floor((E-now)/1000);if(r<=0){over(el);return false}var u=el.querySelectorAll('[data-jry-cd-unit]'),has={},val={},S={d:86400,h:3600,m:60,s:1},o='dhms',i,k;for(i=0;i<u.length;i++)has[u[i].getAttribute('data-jry-cd-unit')]=1;for(i=0;i<4;i++){k=o.charAt(i);if(has[k]){val[k]=Math.floor(r/S[k]);r-=val[k]*S[k]}}for(i=0;i<u.length;i++){var v=q(u[i],'[data-jry-cd-v]'),t=v&&(q(v,'bdi')||v);if(t)t.textContent=p2(val[u[i].getAttribute('data-jry-cd-unit')]||0)}if(el.getAttribute('data-jry-cd-state')!=='live'){el.setAttribute('data-jry-cd-state','live');show(q(el,'[data-jry-cd-live]'),true)}return true}function tick(){var l=document.querySelectorAll('[data-jry-countdown]'),now=Date.now(),any=false;for(var i=0;i<l.length;i++){if(l[i].getAttribute('data-jry-cd-state')!=='ended'&&draw(l[i],now))any=true}if(!any&&T){clearInterval(T);T=null}return any}function go(){if(tick()&&!T)T=setInterval(tick,1000)}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',go);else go()})();/*/jry-countdown*/"
 
     private let backdrop = UIView()
     private let container = UIView()
@@ -37,6 +50,11 @@ final class InAppWebMessageView: BaseMessageView {
 
     private let html: String
     private let css: String
+    /// Custom-code mode: the server marked the message `customCode` AND the
+    /// app allows author scripts (`allowHtmlJsInAppMessages` and
+    /// `allowCustomScriptsInAppMessages`). Decides the document's policy,
+    /// which sub-frames may load, and the web view's data store.
+    let customCode: Bool
     /// The message document's own load has been allowed. Every navigation
     /// after it is cancelled (SDK contract v5, 57).
     private var initialLoadStarted = false
@@ -50,15 +68,24 @@ final class InAppWebMessageView: BaseMessageView {
     /// A factory rather than a failable `init?`: Swift forbids a failable
     /// initializer overriding BaseMessageView's non-failable one.
     static func make(campaign: InAppCampaign, delegate: InAppMessageViewDelegate?) -> InAppWebMessageView? {
+        make(campaign: campaign, delegate: delegate, allowCustomScripts: Joryio.shared.inAppCustomScriptsAllowed)
+    }
+
+    /// `allowCustomScripts`: the app's two switches (see `make(campaign:delegate:)`); a parameter so tests can set it.
+    static func make(campaign: InAppCampaign, delegate: InAppMessageViewDelegate?, allowCustomScripts: Bool) -> InAppWebMessageView? {
         guard case let .html(html, css)? = campaign.content, !html.isEmpty else {
             return nil
         }
-        return InAppWebMessageView(campaign: campaign, delegate: delegate, html: html, css: css)
+        return InAppWebMessageView(
+            campaign: campaign, delegate: delegate, html: html, css: css,
+            customCode: allowCustomScripts && campaign.customCode
+        )
     }
 
-    private init(campaign: InAppCampaign, delegate: InAppMessageViewDelegate?, html: String, css: String) {
+    private init(campaign: InAppCampaign, delegate: InAppMessageViewDelegate?, html: String, css: String, customCode: Bool) {
         self.html = html
         self.css = css
+        self.customCode = customCode
         super.init(campaign: campaign, delegate: delegate)
         setupViews()
         load()
@@ -99,6 +126,14 @@ final class InAppWebMessageView: BaseMessageView {
         addSubview(container)
 
         let config = WKWebViewConfiguration()
+        // Videos play inside the message; sound only after a tap (D507).
+        JoryioWebMedia.configure(config)
+        // Custom code runs in its own, throwaway website data store: author
+        // script can then reach neither the app's shared web cookies nor its
+        // web storage, and leaves nothing behind when the message closes.
+        if customCode {
+            config.websiteDataStore = .nonPersistent()
+        }
         config.userContentController.add(BridgeProxy(self), name: Self.bridgeName)
         // The shim is injected rather than concatenated into the document so a
         // template with a stray `</script>` cannot terminate it early.
@@ -221,29 +256,38 @@ final class InAppWebMessageView: BaseMessageView {
     }
 
     /**
-     A Content-Security-Policy for the message document.
+     The Content-Security-Policy of the message document (JoryioWebPolicy).
 
-     `script-src 'none'` is deliberate and stronger than the web SDK's nonce:
-     this document contains NO inline script at all - the bridge shim is
-     injected as a WKUserScript, which WebKit exempts from the page's CSP. So
-     nothing legitimate needs to execute, and nothing the author wrote can.
-     The server keeps the markup as written (it drops only <base> and meta
-     refresh), so author script elements, on* handlers and embeds ARE in this
-     document - this CSP is what stops them, not a backstop behind a server
-     sanitiser. Buttons and forms work through the injected bridge.
+     STRICT (every message unless it is custom code): `script-src 'none'` is
+     deliberate and stronger than the web SDK's nonce: this document contains
+     NO inline script at all - the bridge shim is injected as a WKUserScript,
+     which WebKit exempts from the page's CSP. So nothing legitimate needs to
+     execute, and nothing the author wrote can. The server keeps the markup as
+     written (it drops only <base> and meta refresh), so author script
+     elements and on* handlers ARE in this document - this CSP is what stops
+     them. Frames are allowed only from the embed allow-list (YouTube, Vimeo,
+     Wistia, Loom, Spotify, Google Maps); no network.
+
+     CUSTOM CODE (the server marked the message `customCode` and the app set
+     both switches): author scripts run, https network and any https frame -
+     in a non-persistent data store, with the same bridge.
 
      The media directives are the mixed-content control Android enforced with
      MIXED_CONTENT_NEVER_ALLOW and iOS had no equivalent for: an origin-less
      document has no "mixed" for WebKit to detect, so the restriction has to be
      stated. `upgrade-insecure-requests` upgrades an author's http image rather
      than simply breaking it.
-
-     style-src stays permissive because author style="" attributes are kept;
-     styles cannot execute.
      */
-    private static let contentSecurityPolicyMeta = """
-        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data:; font-src https: data:; connect-src 'none'; form-action 'none'; base-uri 'none'; upgrade-insecure-requests">
-        """
+    /// Strict: no script at all, embeds from the allow-list. Written out in
+    /// full so the parity suite finds the exact text.
+    static let strictPolicy = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src https: data:; media-src https: data:; font-src https: data:; frame-src https://www.youtube.com https://www.youtube-nocookie.com https://player.vimeo.com https://fast.wistia.net https://fast.wistia.com https://www.loom.com https://open.spotify.com https://www.google.com/maps/ https://maps.google.com; connect-src 'none'; form-action 'none'; base-uri 'none'; upgrade-insecure-requests"
+
+    /// Custom code (exact text shared with every SDK). No nonce.
+    static let customCodePolicy = "default-src 'none'; script-src 'unsafe-inline' https:; style-src 'unsafe-inline' https:; img-src https: data:; media-src https: data:; font-src https: data:; frame-src https:; connect-src https:; form-action 'none'; base-uri 'none'; upgrade-insecure-requests"
+
+    static func contentSecurityPolicyMeta(customCode: Bool) -> String {
+        JoryioWebPolicy.meta(JoryioWebPolicy.messagePolicy(customCode: customCode))
+    }
 
     // MARK: - Content
 
@@ -252,7 +296,7 @@ final class InAppWebMessageView: BaseMessageView {
         <!DOCTYPE html>
         <html>
         <head>
-        \(Self.contentSecurityPolicyMeta)
+        \(Self.contentSecurityPolicyMeta(customCode: customCode))
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
         <style>
           html,body{margin:0;padding:0;background:transparent;}
@@ -303,9 +347,14 @@ final class InAppWebMessageView: BaseMessageView {
     private func shimSource() -> String {
         let cid = campaign.id.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
+        let seen = JoryioCountdownSeen.shared.snapshotJSON()
         return """
         (function(){
           var CID = "\(cid)";
+          // Countdown blocks (BACKLOG D613): the first-seen times this device
+          // already keeps, so the answer is immediate; a new one is posted
+          // to the app, which stores it (JoryioCountdownSeen).
+          var SEEN = \(seen);
           try {
             document.documentElement.className +=
               (window.innerWidth <= 480 ? ' jr-vp-mobile' : ' jr-vp-desktop');
@@ -351,6 +400,22 @@ final class InAppWebMessageView: BaseMessageView {
                 pending[id] = resolve;
                 post('submitForm', {requestId: id, values: values || {}});
               });
+            },
+            // A game block (BACKLOG D586): the server's draw comes back
+            // through the same promise table as a form's answer.
+            playGame: function(gameId, playId){
+              return new Promise(function(resolve){
+                var id = 'g' + (++seq);
+                pending[id] = resolve;
+                post('playGame', {requestId: id, gameId: String(gameId || ''), playId: String(playId || '')});
+              });
+            },
+            countdownSeen: function(key, now){
+              var k = String(key || '');
+              if (SEEN[k] > 0) return SEEN[k];
+              SEEN[k] = now;
+              post('countdownSeen', {key: k, at: now});
+              return now;
             }
           };
 
@@ -410,6 +475,14 @@ final class InAppWebMessageView: BaseMessageView {
               }
             });
           }, true);
+
+          // Game blocks (BACKLOG D586): the same script as the web SDK's
+          // inapp-game-script.ts, byte for byte (the backend parity suite checks).
+          \(Self.gameScript)
+
+          // Countdown blocks (BACKLOG D613): the same script as the web SDK's
+          // inapp-countdown-script.ts, byte for byte (the backend parity suite checks).
+          \(Self.countdownScript)
 
           // The BODY's height, not the root's: the root's scrollHeight is never
           // below the web view's own height, so measuring it let a message grow
@@ -480,6 +553,18 @@ final class InAppWebMessageView: BaseMessageView {
                 let result = await Joryio.shared.submitInAppForm(campaignId: campaignId, values: values)
                 await MainActor.run { self?.deliverFormResult(requestId: requestId, result: result) }
             }
+        case "countdownSeen":
+            guard let key = args["key"] as? String, let at = args["at"] as? NSNumber else { return }
+            JoryioCountdownSeen.shared.record(key: key, at: at.doubleValue)
+        case "playGame":
+            guard let requestId = args["requestId"] as? String else { return }
+            let gameId = (args["gameId"] as? String) ?? ""
+            let playId = (args["playId"] as? String) ?? ""
+            let campaignId = campaign.id
+            Task { [weak self] in
+                let result = await Joryio.shared.playInAppGame(campaignId: campaignId, gameId: gameId, playId: playId)
+                await MainActor.run { self?.deliverResult(requestId: requestId, result: result) }
+            }
         default:
             break
         }
@@ -487,6 +572,11 @@ final class InAppWebMessageView: BaseMessageView {
 
     /// Hand the server's answer back to the message's promise.
     private func deliverFormResult(requestId: String, result: InAppFormSubmitResponse) {
+        deliverResult(requestId: requestId, result: result)
+    }
+
+    /// Any answer (a form's, a game's) back to the message's promise table.
+    private func deliverResult<T: Encodable>(requestId: String, result: T) {
         guard let data = try? JSONEncoder().encode(result), let json = String(data: data, encoding: .utf8) else { return }
         let id = requestId.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
         webView.evaluateJavaScript("window.__joryioFormResult('\(id)', \(json));", completionHandler: nil)
@@ -509,7 +599,11 @@ final class InAppWebMessageView: BaseMessageView {
             _ userContentController: WKUserContentController,
             didReceive message: WKScriptMessage
         ) {
+            // Only the message document itself. The handler is visible to
+            // every frame, so an embedded player (or, in custom code, any
+            // https frame) could otherwise post to the bridge.
             guard
+                message.frameInfo.isMainFrame,
                 let body = message.body as? [String: Any],
                 let method = body["method"] as? String
             else { return }
@@ -525,10 +619,15 @@ extension InAppWebMessageView: WKNavigationDelegate {
 
      Only the initial `loadHTMLString` (about:blank, main frame) is allowed.
      Every other navigation is cancelled: a meta refresh, a form, a script
-     redirect, a frame. Everything except a user's link tap used to be
-     allowed, so a meta refresh smuggled in through the CSS replaced the
-     message with a remote page that ran its own scripts with the Joryio
-     bridge (identify, attributes, push prompt) attached.
+     redirect, a frame off the embed allow-list. Everything except a user's
+     link tap used to be allowed, so a meta refresh smuggled in through the
+     CSS replaced the message with a remote page that ran its own scripts
+     with the Joryio bridge (identify, attributes, push prompt) attached.
+
+     The one exception is an iframe of the message loading an embed: an
+     https URL on the allow-list (any https URL for custom code). The main
+     frame still never leaves the message document, and the bridge answers
+     the main frame only (BridgeProxy).
 
      A link the user taps opens outside the message (http(s) only - the same
      rule as web and Android: `javascript:`, `data:` and `file:` URLs are how
@@ -539,17 +638,29 @@ extension InAppWebMessageView: WKNavigationDelegate {
         decidePolicyFor navigationAction: WKNavigationAction,
         decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
     ) {
+        let target = navigationAction.targetFrame
         decisionHandler(decide(
             url: navigationAction.request.url,
-            isMainFrame: navigationAction.targetFrame?.isMainFrame ?? false,
-            isLinkActivated: navigationAction.navigationType == .linkActivated
+            isMainFrame: target?.isMainFrame ?? false,
+            isLinkActivated: navigationAction.navigationType == .linkActivated,
+            isSubframe: target != nil && target?.isMainFrame == false
         ))
     }
 
-    /// The navigation rule, separated so it is testable without WebKit.
-    func decide(url: URL?, isMainFrame: Bool, isLinkActivated: Bool) -> WKNavigationActionPolicy {
+    /**
+     The navigation rule, separated so it is testable without WebKit.
+
+     `isSubframe`: the navigation loads INTO an iframe of the message (not a
+     new window, which has no target frame). An embed may load there when
+     JoryioWebPolicy allows it - the allow-list, or any https frame for
+     custom code - the same rule the document's CSP states.
+     */
+    func decide(url: URL?, isMainFrame: Bool, isLinkActivated: Bool, isSubframe: Bool = false) -> WKNavigationActionPolicy {
         if !initialLoadStarted, !isLinkActivated, isMainFrame, url?.absoluteString == "about:blank" {
             initialLoadStarted = true
+            return .allow
+        }
+        if isSubframe, JoryioWebPolicy.allowsSubframe(url, customCode: customCode) {
             return .allow
         }
         if isLinkActivated, let url, let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" {
