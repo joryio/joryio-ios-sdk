@@ -1,7 +1,7 @@
 import Foundation
 
 /// SDK version
-public let SDK_VERSION = "1.5.0-beta.1"
+public let SDK_VERSION = "1.5.0-beta.2"
 
 /// Default configuration constants
 public struct ConfigDefaults {
