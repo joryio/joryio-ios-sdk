@@ -16,7 +16,7 @@ The Joryio SDK for iOS apps: identify users, track events, receive push notifica
 
 ## Requirements
 
-- iOS 14.0+
+- iOS 14.0+ at runtime. Xcode 27 builds only for iOS 15.0 and later, so with Xcode 27 your app's deployment target is 15.0 or higher - a floor of the toolchain, not of the SDK
 - Swift 5.9+ (Xcode 15 or newer)
 - A Joryio workspace and an **iOS SDK key** (`jry_sdk_ios_...`) from **Settings → Apps** in the dashboard
 

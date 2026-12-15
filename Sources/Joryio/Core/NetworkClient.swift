@@ -486,6 +486,13 @@ class NetworkClient: PlacementTransport, CardTransport {
         return response
     }
 
+    /// A game block's play (BACKLOG D586). ONE attempt: the message's runtime
+    /// retries with the same playId, which the server answers with the same prize.
+    func playInAppGame(_ request: InAppGamePlayRequest) async throws -> InAppGamePlayResponse {
+        let endpoint = "\(apiEndpoint)/v1/in-app/game-play"
+        return try await sendRequest(endpoint: endpoint, method: "POST", body: request, maxAttempts: 1)
+    }
+
     // MARK: - Push Notifications
 
     func registerPushToken(userId: String?, anonymousId: String, deviceToken: String, deviceId: String?, deviceInfo: [String: Any]) async throws {

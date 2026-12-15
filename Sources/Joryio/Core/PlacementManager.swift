@@ -38,7 +38,8 @@ final class PlacementItemWire {
                 },
                 closeButton: (c["closeButton"] as? Bool) ?? false,
                 html: c["html"] as? String,
-                css: c["css"] as? String
+                css: c["css"] as? String,
+                customCode: (c["kind"] as? String) == "html" && (c["customCode"] as? Bool) == true
             )
         } else {
             content = nil
@@ -143,6 +144,8 @@ final class PlacementManager: PlacementReporter {
     private let anonymousId: () -> String
     private let sessionId: () -> String?
     private let capabilities: () -> [String]
+    /// Posts a game block's play (BACKLOG D586): token, game id, play id.
+    private let postGamePlay: (String, String, String) async -> InAppGamePlayResponse
     private let now: () -> TimeInterval
     private let onMain: (@escaping () -> Void) -> Void
 
@@ -225,6 +228,7 @@ final class PlacementManager: PlacementReporter {
         anonymousId: @escaping () -> String,
         sessionId: @escaping () -> String?,
         capabilities: @escaping () -> [String],
+        postGamePlay: @escaping (String, String, String) async -> InAppGamePlayResponse = { _, _, _ in InAppGamePlayResponse(ok: false, reason: "unavailable") },
         now: @escaping () -> TimeInterval = { Date().timeIntervalSince1970 },
         onMain: @escaping (@escaping () -> Void) -> Void = { block in DispatchQueue.main.async(execute: block) },
         screenClock: ScreenClock = ScreenClock(),
@@ -244,6 +248,7 @@ final class PlacementManager: PlacementReporter {
         self.anonymousId = anonymousId
         self.sessionId = sessionId
         self.capabilities = capabilities
+        self.postGamePlay = postGamePlay
         self.now = now
         self.onMain = onMain
         self.screenClock = screenClock
@@ -741,6 +746,17 @@ final class PlacementManager: PlacementReporter {
         default: break
         }
         send(body)
+    }
+
+    /// A game block's play (BACKLOG D586): only for the person it was served to, with consent, and
+    /// with the item's delivery token - the token names the campaign (or journey step), variant and
+    /// person the server plays. Refused on the device otherwise, with nothing sent.
+    func playGame(_ generation: Int, _ key: String, _ item: PlacementItemWire, gameId: String, playId: String) async -> InAppGamePlayResponse {
+        guard locked({ generation == self.generation }), consent() == "granted",
+              let token = item.deliveryToken, !token.isEmpty, !gameId.isEmpty, !playId.isEmpty else {
+            return InAppGamePlayResponse(ok: false, reason: "unavailable")
+        }
+        return await postGamePlay(token, gameId, playId)
     }
 
     func dismiss(_ generation: Int, _ key: String, _ item: PlacementItemWire) {

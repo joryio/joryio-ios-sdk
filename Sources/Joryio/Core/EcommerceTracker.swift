@@ -140,10 +140,6 @@ public struct EcommerceOrder {
         self.discount = discount
         self.coupon = coupon
     }
-
-    var itemCount: Int {
-        return items.reduce(0) { $0 + $1.quantity }
-    }
 }
 
 /// Configuration for e-commerce tracking: the default currency. The same
@@ -168,6 +164,52 @@ public class EcommerceTracker {
     public init(sdk: Joryio = .shared, config: EcommerceConfig = EcommerceConfig()) {
         self.sdk = sdk
         self.config = config
+    }
+
+    /// At most this many `items` / `product_ids` on one event (the server caps at the same 50).
+    static let itemsMax = 50
+
+    /// The lines of a cart or order event in the ONE ecommerce shape every Joryio
+    /// sender writes (the server's common/events/order-completed-items.ts):
+    /// `items` (product_id, name, price, quantity, category, brand, variant_id,
+    /// sku - only keys with a value), `product_ids` (distinct), `itemCount`
+    /// (every line's quantity), and `items_truncated: true` past itemsMax lines.
+    /// Used by Cart Viewed, Cart Updated, Checkout Started and Order Completed.
+    static func lines(_ items: [EcommerceCartItem]) -> [String: Any] {
+        var ids: [String] = []
+        var seen = Set<String>()
+        for item in items where !item.product.productId.isEmpty && !seen.contains(item.product.productId) {
+            seen.insert(item.product.productId)
+            if ids.count < itemsMax { ids.append(item.product.productId) }
+        }
+        let kept = items.prefix(itemsMax).map { item -> [String: Any] in
+            var data: [String: Any] = [
+                "product_id": item.product.productId,
+                "name": item.product.name,
+                "price": item.product.price,
+                "quantity": item.quantity
+            ]
+            if let category = item.product.category { data["category"] = category }
+            if let brand = item.product.brand { data["brand"] = brand }
+            if let variantId = item.product.variantId { data["variant_id"] = variantId }
+            if let sku = item.product.sku { data["sku"] = sku }
+            return data
+        }
+        var out: [String: Any] = [
+            "items": Array(kept),
+            "product_ids": ids,
+            "itemCount": items.reduce(0) { $0 + $1.quantity }
+        ]
+        if items.count > kept.count || seen.count > ids.count { out["items_truncated"] = true }
+        return out
+    }
+
+    /// `coupon_codes` / `coupon_count`: the code as the server's match key
+    /// (trimmed, lower-cased - order-coupons.ts couponKey), so "coupon_codes
+    /// contains summer10" matches an SDK order and a store order alike.
+    static func coupons(_ coupon: String?) -> [String: Any] {
+        let key = String((coupon ?? "").trimmingCharacters(in: .whitespacesAndNewlines).prefix(255)).lowercased()
+        return key.isEmpty ? ["coupon_codes": [String](), "coupon_count": 0] : ["coupon_codes": [key], "coupon_count": 1]
     }
 
     // MARK: - Required arguments (contract v4, 42)
@@ -290,56 +332,21 @@ public class EcommerceTracker {
     /// `updateCart`: the cart is the same thing either way.
     public func cartViewed(items: [EcommerceCartItem], cartValue: Double) {
         if invalid(items, in: "cartViewed") || invalidAmount(cartValue, "cartValue", in: "cartViewed") { return }
-        let itemsData = items.map { item -> [String: Any] in
-            var data: [String: Any] = [
-                "product_id": item.product.productId,
-                "name": item.product.name,
-                "price": item.product.price,
-                "quantity": item.quantity
-            ]
-            if let variantId = item.product.variantId {
-                data["variant_id"] = variantId
-            }
-            if let sku = item.product.sku {
-                data["sku"] = sku
-            }
-            return data
-        }
 
-        sdk.track("Cart Viewed", properties: [
-            "items": itemsData,
-            "item_count": items.reduce(0) { $0 + $1.quantity },
-            "cart_value": cartValue,
-            "currency": config.currency
-        ])
+        var props = Self.lines(items)
+        props["cart_value"] = cartValue
+        props["currency"] = config.currency
+        sdk.track("Cart Viewed", properties: props)
     }
 
     /// Track when a user updates their cart
     public func updateCart(items: [EcommerceCartItem], cartValue: Double) {
         if invalid(items, in: "updateCart") || invalidAmount(cartValue, "cartValue", in: "updateCart") { return }
-        let itemCount = items.reduce(0) { $0 + $1.quantity }
-        let itemsData = items.map { item -> [String: Any] in
-            var data: [String: Any] = [
-                "product_id": item.product.productId,
-                "name": item.product.name,
-                "price": item.product.price,
-                "quantity": item.quantity
-            ]
-            if let variantId = item.product.variantId {
-                data["variant_id"] = variantId
-            }
-            if let sku = item.product.sku {
-                data["sku"] = sku
-            }
-            return data
-        }
 
-        sdk.track("Cart Updated", properties: [
-            "items": itemsData,
-            "item_count": itemCount,
-            "cart_value": cartValue,
-            "currency": config.currency
-        ])
+        var props = Self.lines(items)
+        props["cart_value"] = cartValue
+        props["currency"] = config.currency
+        sdk.track("Cart Updated", properties: props)
     }
 
     // MARK: - Checkout Events
@@ -347,29 +354,10 @@ public class EcommerceTracker {
     /// Track when a user starts checkout
     public func startCheckout(items: [EcommerceCartItem], cartValue: Double, properties: [String: Any] = [:]) {
         if invalid(items, in: "startCheckout") || invalidAmount(cartValue, "cartValue", in: "startCheckout") { return }
-        let itemCount = items.reduce(0) { $0 + $1.quantity }
-        let itemsData = items.map { item -> [String: Any] in
-            var data: [String: Any] = [
-                "product_id": item.product.productId,
-                "name": item.product.name,
-                "price": item.product.price,
-                "quantity": item.quantity
-            ]
-            if let variantId = item.product.variantId {
-                data["variant_id"] = variantId
-            }
-            if let sku = item.product.sku {
-                data["sku"] = sku
-            }
-            return data
-        }
 
-        var props: [String: Any] = [
-            "items": itemsData,
-            "item_count": itemCount,
-            "value": cartValue,
-            "currency": config.currency
-        ]
+        var props = Self.lines(items)
+        props["value"] = cartValue
+        props["currency"] = config.currency
         props.merge(properties) { _, new in new }
         sdk.track("Checkout Started", properties: props)
     }
@@ -396,28 +384,6 @@ public class EcommerceTracker {
         if invalidAmount(order.shipping, "shipping", in: "purchase")
             || invalidAmount(order.tax, "tax", in: "purchase")
             || invalidAmount(order.discount, "discount", in: "purchase") { return }
-        let itemsData = order.items.map { item -> [String: Any] in
-            var data: [String: Any] = [
-                "product_id": item.product.productId,
-                "name": item.product.name,
-                "price": item.product.price,
-                "quantity": item.quantity
-            ]
-            if let category = item.product.category {
-                data["category"] = category
-            }
-            if let brand = item.product.brand {
-                data["brand"] = brand
-            }
-            if let variantId = item.product.variantId {
-                data["variant_id"] = variantId
-            }
-            if let sku = item.product.sku {
-                data["sku"] = sku
-            }
-            return data
-        }
-
         var props: [String: Any] = [
             // `total` and `orderId`, NOT `value` and `order_id`.
             //
@@ -431,15 +397,16 @@ public class EcommerceTracker {
             // The demo app hit the same thing and its comment already warned
             // about it - the SDK it was warning about never got fixed.
             "orderId": order.orderId,
-            "items": itemsData,
-            "item_count": order.itemCount,
             "total": order.value,
             "currency": order.currency ?? config.currency
         ]
         if let shipping = order.shipping { props["shipping"] = shipping }
         if let tax = order.tax { props["tax"] = tax }
         if let discount = order.discount { props["discount"] = discount }
-        if let coupon = order.coupon { props["coupon"] = coupon }
+        // items / product_ids / itemCount (/ items_truncated) and
+        // coupon_codes / coupon_count: the one shape every sender uses.
+        props.merge(Self.lines(order.items)) { _, new in new }
+        props.merge(Self.coupons(order.coupon)) { _, new in new }
 
         sdk.track("Order Completed", properties: props)
     }

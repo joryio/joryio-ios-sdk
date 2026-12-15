@@ -103,6 +103,11 @@ public struct PlacementContent {
     public let closeButton: Bool
     public let html: String?
     public let css: String?
+    /// The server marked this HTML item as custom code (BACKLOG D590). It is
+    /// served only to a placements request saying `placements.script`;
+    /// PlacementView runs its scripts only with `allowHtmlJsInAppMessages`
+    /// AND `allowCustomScriptsInAppMessages`, under the custom-code policy.
+    public var customCode: Bool = false
 }
 
 /// What the reporting calls reach (the manager).
@@ -110,6 +115,8 @@ protocol PlacementReporter: AnyObject {
     func report(_ generation: Int, _ key: String, _ item: PlacementItemWire, _ type: String, _ elementId: String?)
     func dismiss(_ generation: Int, _ key: String, _ item: PlacementItemWire)
     func reportControl(_ generation: Int, _ key: String)
+    /// A game block's play in this item (BACKLOG D586): the server's answer.
+    func playGame(_ generation: Int, _ key: String, _ item: PlacementItemWire, gameId: String, playId: String) async -> InAppGamePlayResponse
 }
 
 /// A product card of a recommendation placement item (D444 Phase 2b). Same names on all five SDKs.
@@ -182,6 +189,26 @@ public final class PlacementItem {
     public func markDismissed() {
         reporter?.dismiss(generation, placementKey, wire)
     }
+
+    /**
+     Play a game block (`[data-jry-game]`) in this HTML item (BACKLOG D586).
+     The SERVER draws the prize: the SDK posts the delivery token it was
+     served with this item to `POST /v1/in-app/game-play`, as the web SDK's
+     placement frame does. `playId` is your id for this play (8-64 of
+     letters, digits, `-`, `_`, one per drawn item): a retry with the same
+     one answers the same prize. Put `segment` / `win` / `code` onto the item
+     the way the SDK's own renderer does. Never throws: a failure is an
+     `ok: false` answer.
+
+     PlacementView calls it for you. Call it when you draw HTML items
+     yourself, and declare `placements.game` with
+     `Joryio.shared.setPlacementCapabilities(_:)` so the server serves you
+     games at all.
+     */
+    public func playGame(gameId: String, playId: String) async -> InAppGamePlayResponse {
+        guard let reporter else { return InAppGamePlayResponse(ok: false, reason: "unavailable") }
+        return await reporter.playGame(generation, placementKey, wire, gameId: gameId, playId: playId)
+    }
 }
 
 /// A placement as the server answered it for this person.
@@ -240,6 +267,7 @@ public final class Placement {
                 if let t = c.imageUrl { content["imageUrl"] = t }
                 if let t = c.html { content["html"] = t }
                 if let t = c.css { content["css"] = t }
+                if c.customCode { content["customCode"] = true }
                 o["content"] = content
             }
             // The bridges (React Native, Unity) read the item from here: products must cross too.

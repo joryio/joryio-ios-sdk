@@ -20,6 +20,8 @@ class InAppMessagingManager {
     /// id: a re-check campaign gets its token from the display-time resolve,
     /// which is not in `activeCampaigns` (BACKLOG D371 item 4).
     private var presentedFormTokens: [String: String] = [:]
+    /// Delivery tokens of presented messages, for a game block's play (BACKLOG D586).
+    private var presentedDeliveryTokens: [String: String] = [:]
     private var displayedCampaigns: Set<String> = []
     private var campaignImpressions: [String: [Date]] = [:]
     private var lastSyncTime: Date?
@@ -171,6 +173,10 @@ class InAppMessagingManager {
     /// from a global so the display path has no way to forget to check it.
     private let allowHtmlJsInAppMessages: Bool
 
+    /// See InAppConfig.allowCustomScriptsInAppMessages: `content.script` is
+    /// reported only with this AND allowHtmlJsInAppMessages on.
+    private let allowCustomScriptsInAppMessages: Bool
+
     init(
         networkClient: NetworkClient,
         storage: StorageManager,
@@ -181,9 +187,11 @@ class InAppMessagingManager {
         enabled: Bool = true,
         syncInterval: TimeInterval = InAppConfig.defaultSyncInterval,
         callbacks: InAppCallbacks = InAppCallbacks(),
-        holdInAppMessagesForHandler: Bool = false
+        holdInAppMessagesForHandler: Bool = false,
+        allowCustomScriptsInAppMessages: Bool = false
     ) {
         self.holdingForHandler = holdInAppMessagesForHandler
+        self.allowCustomScriptsInAppMessages = allowCustomScriptsInAppMessages
         self.networkClient = networkClient
         self.storage = storage
         self.identityManager = identityManager
@@ -335,9 +343,17 @@ class InAppMessagingManager {
                 // `screen_context`: this manager runs the screen clock for
                 // `time_on_screen` triggers - also when a host draws, because
                 // the triggers are still evaluated here.
-                capabilities: Self.withScreenContext(hostCapabilities ?? (allowHtmlJsInAppMessages
-                    ? ["content.native", "placements", "content.data", "cards", "content.html"]
-                    : ["content.native", "placements", "content.data", "cards"]))
+                // `content.game`: the built-in HTML renderer runs the game
+                // block runtime (BACKLOG D586); a host renderer does not.
+                // `content.embed`: the HTML renderer lets the embed allow-list
+                // (YouTube, Vimeo, ...) play; `content.script`: it runs the
+                // author code of a message the server marked `customCode` -
+                // only with allowCustomScriptsInAppMessages on as well.
+                capabilities: Self.withScreenContext(hostCapabilities.map {
+                    Self.narrowHostCapabilities($0, allowHtml: allowHtmlJsInAppMessages, allowCustomScripts: allowCustomScriptsInAppMessages)
+                } ?? (allowHtmlJsInAppMessages
+                    ? Self.builtInCapabilities(allowHtml: true, allowCustomScripts: allowCustomScriptsInAppMessages)
+                    : Self.builtInCapabilities(allowHtml: false, allowCustomScripts: false)))
             )
 
             logger.debug("Syncing in-app campaigns...")
@@ -1278,9 +1294,16 @@ class InAppMessagingManager {
     /// Keep the form token of a campaign being presented (a re-check
     /// campaign's comes from the display-time resolve).
     func rememberFormToken(of campaign: InAppCampaign) {
-        guard let token = campaign.formToken else { return }
         let id = campaign.id
+        if let delivery = campaign.deliveryToken { withState { presentedDeliveryTokens[id] = delivery } }
+        guard let token = campaign.formToken else { return }
         withState { presentedFormTokens[id] = token }
+    }
+
+    /// The delivery token the server served with this campaign, for a game
+    /// block's play (BACKLOG D586): the presented copy first, else the synced one.
+    func deliveryToken(forCampaignId id: String) -> String? {
+        withState { presentedDeliveryTokens[id] ?? activeCampaigns.first { $0.id == id }?.deliveryToken }
     }
 
     /// The form token the server served with this campaign, for the form
@@ -1360,6 +1383,7 @@ class InAppMessagingManager {
             // visitor that is going away. NOT on identify (invalidate): the
             // anonymousId stays, and every SDK keeps the token there.
             presentedFormTokens.removeAll()
+            presentedDeliveryTokens.removeAll()
             isDisplaying = false
             slotCampaignId = nil
             hostHeldCampaignId = nil
@@ -1499,6 +1523,23 @@ public protocol InAppMessageViewDelegate: AnyObject {
 
 extension InAppMessagingManager {
     /// The /sync capability list plus `screen_context`, once.
+    /// What the SDK's own renderer reports: native always; HTML, games and
+    /// the embed allow-list with allowHtmlJsInAppMessages; author code only
+    /// with allowCustomScriptsInAppMessages as well. The same words on every SDK.
+    static func builtInCapabilities(allowHtml: Bool, allowCustomScripts: Bool) -> [String] {
+        guard allowHtml else { return ["content.native", "placements", "content.data", "cards"] }
+        let html = ["content.native", "placements", "content.data", "cards", "content.html", "content.game"] + ["content.embed"]
+        return allowCustomScripts ? html + ["content.script"] : html
+    }
+
+    /// A host renderer's declared list as sent (Scan 8): `content.script` only
+    /// with allowHtmlJsInAppMessages AND allowCustomScriptsInAppMessages on -
+    /// the app's two switches. A declared list narrows, never turns custom
+    /// code on by itself. The same rule as `placements.script`, on every SDK.
+    static func narrowHostCapabilities(_ declared: [String], allowHtml: Bool, allowCustomScripts: Bool) -> [String] {
+        allowHtml && allowCustomScripts ? declared : declared.filter { $0 != "content.script" }
+    }
+
     static func withScreenContext(_ capabilities: [String]) -> [String] {
         capabilities.contains(ScreenClock.capability) ? capabilities : capabilities + [ScreenClock.capability]
     }
@@ -1619,31 +1660,54 @@ extension InAppMessagingManager {
     /// A trigger's own property condition. No condition matches on the event
     /// name alone; an UNKNOWN operator does not match - failing closed.
     static func triggerFilterMatches(_ trigger: InAppTrigger, _ properties: [String: Any]) -> Bool {
+        // The editor's property conditions ("cart_value gte 150"): ALL must hold.
+        for c in trigger.conditions ?? [] where !c.property.isEmpty {
+            if !conditionHolds(c.operator, readProperty(properties, c.property), c.value?.value) { return false }
+        }
         guard let attribute = trigger.attribute else { return true }
-        let actual = properties[attribute]
-        let expected = trigger.value?.value
-        switch trigger.`operator` {
-        case nil, "equals", "eq":
-            return String(describing: actual ?? "") == String(describing: expected ?? "")
-        case "not_equals", "neq":
-            return String(describing: actual ?? "") != String(describing: expected ?? "")
-        case "greater_than", "gt":
-            return Self.number(actual) > Self.number(expected)
-        case "less_than", "lt":
-            return Self.number(actual) < Self.number(expected)
-        case "contains":
-            return String(describing: actual ?? "").contains(String(describing: expected ?? ""))
-        case "exists":
-            return actual != nil
-        default:
-            return false
+        return conditionHolds(trigger.operator, properties[attribute], trigger.value?.value)
+    }
+
+    /// A property by name, or by a dotted path for a nested one (`cart.total`).
+    private static func readProperty(_ properties: [String: Any], _ path: String) -> Any? {
+        if let v = properties[path] { return v }
+        var cur: Any? = properties
+        for part in path.split(separator: ".") {
+            guard let dict = cur as? [String: Any] else { return nil }
+            cur = dict[String(part)]
+        }
+        return cur
+    }
+
+    /// One condition - the web SDK's inAppConditionHolds and Android's: numbers
+    /// compare as numbers; an UNKNOWN operator does not match (fail closed).
+    static func conditionHolds(_ op: String?, _ actual: Any?, _ expected: Any?) -> Bool {
+        let present = actual != nil && !(actual is NSNull)
+        let a = Self.number(actual)
+        let b = Self.number(expected)
+        let bothNumbers = !a.isNaN && !b.isNaN
+        func text(_ v: Any?) -> String { v.map { String(describing: $0) } ?? "" }
+        let same = bothNumbers ? a == b : text(actual) == text(expected)
+        switch op {
+        case nil, "equals", "eq": return same
+        case "not_equals", "neq": return !same
+        case "greater_than", "gt": return present && bothNumbers && a > b
+        case "gte": return present && bothNumbers && a >= b
+        case "less_than", "lt": return present && bothNumbers && a < b
+        case "lte": return present && bothNumbers && a <= b
+        case "contains": return text(actual).contains(text(expected))
+        case "not_contains": return !text(actual).contains(text(expected))
+        case "exists": return present
+        case "not_exists": return !present
+        default: return false
         }
     }
 
     private static func number(_ v: Any?) -> Double {
-        if let d = v as? Double { return d }
+        if let d = v as? Double { return d.isFinite ? d : .nan }
         if let i = v as? Int { return Double(i) }
-        if let s = v as? String, let d = Double(s) { return d }
+        if let n = v as? NSNumber, !(v is Bool) { return n.doubleValue }
+        if let s = v as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty, let d = Double(s.trimmingCharacters(in: .whitespaces)) { return d }
         return .nan
     }
 

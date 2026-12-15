@@ -77,6 +77,8 @@ public class Joryio {
     private var _isInitialized = false
     private var _isOptedOut = false
     private var _consent: JoryioConfig.TrackingConsent = .granted
+    /// What the app declared its own placement renderer can draw (BACKLOG D586); nil = not declared.
+    private var _placementHostCapabilities: [String]?
     private var _lastTransportError: JoryioTransportError?
     private var _inAppHandedOff = 0
     private var _inAppReported = 0
@@ -744,9 +746,11 @@ public class Joryio {
                 onMessageClick: inAppConfig.onMessageClick,
                 onMessageDismiss: inAppConfig.onMessageDismiss
             ),
-            holdInAppMessagesForHandler: inAppConfig.holdInAppMessagesForHandler
+            holdInAppMessagesForHandler: inAppConfig.holdInAppMessagesForHandler,
+            allowCustomScriptsInAppMessages: inAppConfig.allowCustomScriptsInAppMessages
         )
         let placementHtml = inAppConfig.allowHtmlJsInAppMessages
+        let placementScripts = inAppConfig.allowHtmlJsInAppMessages && inAppConfig.allowCustomScriptsInAppMessages
         self.placementManager = PlacementManager(
             transport: network,
             load: { [weak storage = self.storage] in storage?.getValue(forKey: Self.placementsStorageKey(sdkKey: sdkKey)) },
@@ -755,10 +759,13 @@ public class Joryio {
             userId: { [weak identity = self.identity] in identity?.getUserId() },
             anonymousId: { [weak identity = self.identity] in identity?.getAnonymousId() ?? "" },
             sessionId: { [weak session = self.session] in session?.getSessionId() },
-            capabilities: {
-                placementHtml
-                    ? ["placements", "content.native", "content.data", "content.html"]
-                    : ["placements", "content.native", "content.data"]
+            capabilities: { [weak self] in
+                Joryio.placementCapabilities(allowHtml: placementHtml, declared: self?.placementHostCapabilities, allowCustomScripts: placementScripts)
+            },
+            // A placement item's game block (BACKLOG D586): the web SDK's body - no campaignId.
+            postGamePlay: { [weak self] token, gameId, playId in
+                guard let self else { return InAppGamePlayResponse(ok: false, reason: "unavailable") }
+                return await self.postGamePlay(deliveryToken: token, gameId: gameId, playId: playId, campaignId: nil)
             },
             // "Show when" (D465): `seconds` counts on the time_on_screen clock;
             // an event re-check goes only after its event has left the queue.
@@ -2719,6 +2726,80 @@ public class Joryio {
         return placementManager.onPlacementsUpdated(listener)
     }
 
+    /**
+     What the placements request says this app can draw (BACKLOG D586):
+     `placements`, `content.native`, `content.data`; `content.html` with
+     `allowHtmlJsInAppMessages`; and with it `placements.game` when the
+     renderer plays game blocks - PlacementView does (it runs the item's HTML
+     with the SDK's bootstrap and the shared game runtime), unless the app
+     declared otherwise with `setPlacementCapabilities(_:)`. And
+     `placements.script` (BACKLOG D590) only with
+     `allowCustomScriptsInAppMessages` on, AND when the renderer runs an item
+     the server marked as custom code - PlacementView does; a declared list
+     must name it. The app switch is always required, on every SDK: a
+     declared list alone never turns custom code on (Scan 8).
+     */
+    static func placementCapabilities(allowHtml: Bool, declared: [String]?, allowCustomScripts: Bool = false) -> [String] {
+        guard allowHtml else { return ["placements", "content.native", "content.data"] }
+        let games = declared.map { $0.contains("placements.game") } ?? true
+        let scripts = allowCustomScripts && (declared.map { $0.contains("placements.script") } ?? true)
+        var caps = ["placements", "content.native", "content.data", "content.html"]
+        if games { caps.append("placements.game") }
+        if scripts { caps.append("placements.script") }
+        return caps
+    }
+
+    private var placementHostCapabilities: [String]? { locked { _placementHostCapabilities } }
+
+    /// SDK-internal (SPI): whether Joryio's placement views run an HTML item's
+    /// script - the SDK's bootstrap and the game runtime, never the author's
+    /// (the CSP allows none). On with `allowHtmlJsInAppMessages`, the same
+    /// switch as HTML in-app messages.
+    @_spi(JoryioInternal)
+    public var placementViewsRunScript: Bool {
+        locked { _isInitialized } && config?.inApp.allowHtmlJsInAppMessages == true
+    }
+
+    /// SDK-internal (SPI): whether Joryio's message view may run the author
+    /// code of a message the server marked `customCode`. Both switches:
+    /// `allowHtmlJsInAppMessages` AND `allowCustomScriptsInAppMessages`
+    /// (and the server's workspace setting, which decided the message was
+    /// served at all). Anything else renders under the strict policy.
+    @_spi(JoryioInternal)
+    public var inAppCustomScriptsAllowed: Bool {
+        locked { _isInitialized }
+            && config?.inApp.allowHtmlJsInAppMessages == true
+            && config?.inApp.allowCustomScriptsInAppMessages == true
+    }
+
+    /**
+     Declare what YOUR placement renderer can draw, when you draw items from
+     `getPlacements` yourself (BACKLOG D586): `["content.native",
+     "placements.game"]` when it plays game blocks through
+     `PlacementItem.playGame(gameId:playId:)`, `["content.native"]` when it
+     does not; add `placements.script` (BACKLOG D590) only when it runs the
+     scripts of an item marked `customCode` itself - it is sent only while
+     `allowCustomScriptsInAppMessages` is on too. The server serves an item with a game only to a request that
+     says `placements.game`, so declare it only if you play. nil or empty =
+     not declared: the SDK describes its own PlacementView, which plays games
+     whenever `allowHtmlJsInAppMessages` is on. A game item is HTML, so
+     `placements.game` is sent only with that switch on. One answer for the
+     whole app (one placements request serves every spot), so a PlacementView
+     on screen follows it too. A change asks again for the placements on screen.
+     */
+    public func setPlacementCapabilities(_ capabilities: [String]?) {
+        let declared = capabilities?.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let value = (declared?.isEmpty ?? true) ? nil : declared
+        let changed: Bool = locked {
+            let allowHtml = config?.inApp.allowHtmlJsInAppMessages == true
+            let scripts = allowHtml && config?.inApp.allowCustomScriptsInAppMessages == true
+            let before = Self.placementCapabilities(allowHtml: allowHtml, declared: _placementHostCapabilities, allowCustomScripts: scripts)
+            _placementHostCapabilities = value
+            return Self.placementCapabilities(allowHtml: allowHtml, declared: value, allowCustomScripts: scripts) != before
+        }
+        if changed, isInitialized { placementManager?.invalidate() }
+    }
+
     /// For Joryio's own placement views (PlacementView, the React Native view).
     /// Returns false before `initialize()` (the view tries again).
     @discardableResult
@@ -2976,6 +3057,50 @@ public class Joryio {
         } catch {
             logger.error("In-app form submit failed: \(error.localizedDescription)")
             return InAppFormSubmitResponse(ok: false, message: "Something went wrong. Please try again.")
+        }
+    }
+
+    /**
+     Play a game block inside an in-app message (BACKLOG D586): the server
+     draws the prize - the message never does - and the answer is the shape
+     the message's runtime animates to. `playId` is the message's id for
+     this play (8-64 of letters, digits, `-`, `_`): a retry with the same one
+     answers the same prize. The SDK's own renderer calls it for you (the
+     `joryioBridge.playGame` bridge call); a host-rendered message (React
+     Native, Unity, a custom renderer) calls it with the campaign id. Never
+     throws: a failure is an `ok: false` answer.
+     */
+    public func playInAppGame(campaignId: String, gameId: String, playId: String) async -> InAppGamePlayResponse {
+        guard isInitialized else {
+            logNotInitialized()
+            return InAppGamePlayResponse(ok: false, reason: "unavailable")
+        }
+        guard canSend, !gameId.isEmpty, !playId.isEmpty,
+              let deliveryToken = inAppMessaging.deliveryToken(forCampaignId: campaignId) else {
+            return InAppGamePlayResponse(ok: false, reason: "unavailable")
+        }
+        // Playing means the person saw the message: displayed first if the dwell had not elapsed.
+        await inAppMessaging.noteInteraction(campaignId: campaignId)
+        return await postGamePlay(deliveryToken: deliveryToken, gameId: gameId, playId: playId, campaignId: campaignId)
+    }
+
+    /// POST /v1/in-app/game-play (BACKLOG D586), for an in-app message's game and a placement
+    /// item's (which sends no `campaignId`). Never throws: a failure is `ok: false`.
+    private func postGamePlay(deliveryToken: String, gameId: String, playId: String, campaignId: String?) async -> InAppGamePlayResponse {
+        guard canSend else { return InAppGamePlayResponse(ok: false, reason: "unavailable") }
+        let request = InAppGamePlayRequest(
+            deliveryToken: deliveryToken,
+            gameId: gameId,
+            playId: playId,
+            campaignId: campaignId,
+            userId: identity.getUserId(),
+            anonymousId: identity.getAnonymousId()
+        )
+        do {
+            return try await network.playInAppGame(request)
+        } catch {
+            logger.error("Game play failed: \(error.localizedDescription)")
+            return InAppGamePlayResponse(ok: false, reason: "network")
         }
     }
 

@@ -27,7 +27,8 @@ final class InAppNativeMessageView: BaseMessageView {
     private let content: NativeContent
     /// Author overrides; nil throughout means "inherit the app".
     private var style: NativeContent.NativeStyle? { content.style }
-    private let backdrop = UIView()
+    // Internal, not private: tests read its tap recognizer (InAppBackdropDismissTests).
+    let backdrop = UIView()
     private let card = UIView()
     private let stack = UIStackView()
     private let close = UIButton(type: .system)
