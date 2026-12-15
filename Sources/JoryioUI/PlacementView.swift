@@ -511,6 +511,20 @@ public final class PlacementView: UIView, PlacementHost {
           };
           \(InAppWebMessageView.gameScript)
           \(InAppWebMessageView.countdownScript)
+          // The item's height follows its content (BACKLOG D640): a game's
+          // reveal is taller than the game, and a view measured once at load
+          // clipped it (scrolling is off). The body, as the message view measures it.
+          function report() {
+            try {
+              var b = document.body;
+              if (!b) return;
+              var h = Math.ceil(Math.max(b.scrollHeight, b.getBoundingClientRect().height));
+              if (h > 0) post('setSize', {height: h});
+            } catch (e) {}
+          }
+          if (window.ResizeObserver && document.body) {
+            new ResizeObserver(report).observe(document.body);
+          }
         })();
         """
     }
@@ -574,6 +588,11 @@ final class PlacementGameBridge: NSObject, WKScriptMessageHandler {
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
         // The main document only: the handler is visible to every frame, an embedded player's included.
         guard message.frameInfo.isMainFrame, let body = message.body as? [String: Any], let args = body["args"] as? [String: Any] else { return }
+        // The item's height after a change in its document - a game's reveal (BACKLOG D640).
+        if body["method"] as? String == "setSize" {
+            if let h = args["height"] as? NSNumber { (message.webView as? PlacementWebView)?.setContentHeight(CGFloat(truncating: h)) }
+            return
+        }
         // A countdown block's first-seen time (BACKLOG D613): stored by the app.
         if body["method"] as? String == "countdownSeen" {
             if let key = args["key"] as? String, let at = args["at"] as? NSNumber { JoryioCountdownSeen.shared.record(key: key, at: at.doubleValue) }
@@ -614,12 +633,18 @@ final class PlacementWebView: WKWebView, WKNavigationDelegate {
 
     override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: height) }
 
+    /// The document's height, at load and - with the app's HTML JS on - whenever it changes (the bootstrap's `setSize`).
+    func setContentHeight(_ h: CGFloat) {
+        guard h > 0, h != height else { return }
+        height = h
+        invalidateIntrinsicContentSize()
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         // An app-side measurement: the document's own script stays disabled.
         evaluateJavaScript("document.body.scrollHeight") { [weak self] value, _ in
             guard let self, let h = value as? NSNumber else { return }
-            self.height = CGFloat(truncating: h)
-            self.invalidateIntrinsicContentSize()
+            self.setContentHeight(CGFloat(truncating: h))
         }
     }
 

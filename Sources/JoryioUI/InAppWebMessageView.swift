@@ -43,7 +43,8 @@ final class InAppWebMessageView: BaseMessageView {
     /// has no storage of its own.
     static let countdownScript = "/*jry-countdown*/(function(){var M={},T=null;function seen(k,n){var b=window.joryioBridge,v;try{if(b&&typeof b.countdownSeen==='function'){v=Number(b.countdownSeen(k,n));if(v>0)return v}}catch(x){}try{var s=window.localStorage,i='jry-cd:'+k;v=Number(s.getItem(i));if(v>0)return v;s.setItem(i,String(n));return n}catch(x){}if(!M[k])M[k]=n;return M[k]}function q(e,s){return e.querySelector(s)}function show(e,on){if(e)e.style.display=on?'':'none'}function p2(n){return n<10?'0'+n:String(n)}function endOf(el,now){var e=Date.parse(el.getAttribute('data-jry-cd-end')||'');if(e===e)return e;if(el.hasAttribute('data-jry-cd-end'))return NaN;var d=parseInt(el.getAttribute('data-jry-cd-for'),10);return d>0?seen(el.getAttribute('data-jry-countdown')||'cd',now)+d*1000:NaN}function over(el){el.setAttribute('data-jry-cd-state','ended');var a=el.getAttribute('data-jry-cd-ended'),d=q(el,'[data-jry-cd-done]');show(q(el,'[data-jry-cd-live]'),false);if(a==='text'&&d){show(d,true);return}el.style.display='none';if(a!=='close')return;var b=window.joryioBridge,s=el.closest?el.closest('section'):null;if(b&&typeof b.closeMessage==='function'){try{b.closeMessage()}catch(x){}}else if(s)s.style.display='none'}function draw(el,now){if(el.__jryEnd===undefined)el.__jryEnd=endOf(el,now);var E=el.__jryEnd;if(E!==E)return false;var r=Math.floor((E-now)/1000);if(r<=0){over(el);return false}var u=el.querySelectorAll('[data-jry-cd-unit]'),has={},val={},S={d:86400,h:3600,m:60,s:1},o='dhms',i,k;for(i=0;i<u.length;i++)has[u[i].getAttribute('data-jry-cd-unit')]=1;for(i=0;i<4;i++){k=o.charAt(i);if(has[k]){val[k]=Math.floor(r/S[k]);r-=val[k]*S[k]}}for(i=0;i<u.length;i++){var v=q(u[i],'[data-jry-cd-v]'),t=v&&(q(v,'bdi')||v);if(t)t.textContent=p2(val[u[i].getAttribute('data-jry-cd-unit')]||0)}if(el.getAttribute('data-jry-cd-state')!=='live'){el.setAttribute('data-jry-cd-state','live');show(q(el,'[data-jry-cd-live]'),true)}return true}function tick(){var l=document.querySelectorAll('[data-jry-countdown]'),now=Date.now(),any=false;for(var i=0;i<l.length;i++){if(l[i].getAttribute('data-jry-cd-state')!=='ended'&&draw(l[i],now))any=true}if(!any&&T){clearInterval(T);T=null}return any}function go(){if(tick()&&!T)T=setInterval(tick,1000)}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',go);else go()})();/*/jry-countdown*/"
 
-    private let backdrop = UIView()
+    // Internal, not private: tests read its tap recognizer (InAppBackdropDismissTests).
+    let backdrop = UIView()
     private let container = UIView()
     private var webView: WKWebView!
     private var heightConstraint: NSLayoutConstraint?
@@ -113,7 +114,10 @@ final class InAppWebMessageView: BaseMessageView {
         backdrop.translatesAutoresizingMaskIntoConstraints = false
         addSubview(backdrop)
 
-        if dims {
+        // "Tapping outside closes it" (the message's backdropDismissible,
+        // absent = on). Off: a tap outside does nothing; the message's own
+        // close controls still work.
+        if dims && campaign.backdropDismissible {
             backdrop.addGestureRecognizer(
                 UITapGestureRecognizer(target: self, action: #selector(backdropTapped))
             )

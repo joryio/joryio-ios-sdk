@@ -10,9 +10,15 @@
 - **Custom code, opt-in**: new `InAppConfig(allowCustomScriptsInAppMessages:)` (default `false`, needs `allowHtmlJsInAppMessages`). With it on, a message or placement item that was saved with custom code runs its own scripts in a web view with a non-persistent data store; it may connect to and embed any https address. `PlacementContent.customCode` tells you which items carry custom code. The bridge ignores messages from frames other than the message itself.
 - `JoryioPlacementVisibility` in `JoryioUI`: viewability for a placement item your app draws itself from `getPlacements`. `JoryioPlacementVisibility.track(item, view:)` calls `item.markDisplayed()` once at least half of the view has been inside its window for one second with the app active - the same rule `PlacementView` and the card feed use. In SwiftUI: `.joryioPlacementVisibility(item)`. `track(placement, view:)` reports a held-out person's empty spot; `cancel()` stops tracking early.
 
+### Changed
+
+- The cart and order events send their lines in one shape, the same from every Joryio sender. `Cart Viewed`, `Cart Updated`, `Checkout Started` and `Order Completed` carry `items` (each line `product_id`, `name`, `price`, `quantity`, plus `variant_id`, `sku`, `category`, `brand` when given), `product_ids` (the distinct product ids) and `itemCount` (was `item_count`; the sum of the line quantities); past 50 lines, `items` and `product_ids` hold the first 50 and `items_truncated` is `true`. `purchase()` sends the order's coupon as `coupon_codes` (a list, trimmed and lower-cased) and `coupon_count`, replacing `coupon`. The API is unchanged: an item's id is still passed as `productId`, the coupon as `order.coupon`. Saved segment and journey conditions on the old names are renamed on the server; events recorded before keep the names they were sent with.
+- "Tapping outside closes it" (`content.backdropDismissible`) now applies to HTML (Drag & drop / HTML) messages as well as native ones. With it off, a tap outside an HTML modal or fullscreen message does nothing; the message's own close controls still work. Messages saved before keep closing on a tap. New: `InAppCampaign.backdropDismissible`, for both kinds.
+
 ### Fixed
 
 - A video in an in-app HTML message or a placement's HTML item plays inside the message on iPhone instead of jumping to full screen. Media with sound never starts without a tap; the Video block's muted autoplay may start by itself.
+- In-app event triggers honour their property conditions (new `InAppTrigger.conditions` / `InAppTriggerCondition`, set in the campaign editor, for example `cart_value` at least 150): all must hold, numbers compare as numbers, and an unknown operator never matches. Before, they were ignored, so a conditioned message showed on every occurrence of the event.
 
 ## 1.4.0 - 2026-11-18
 

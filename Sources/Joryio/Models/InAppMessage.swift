@@ -36,9 +36,12 @@ public struct InAppTrigger: Codable {
     /// `time_on_screen` only: the screen it waits on (a `trackScreen` name,
     /// case-insensitive); nil = any screen. `value` is then the seconds.
     public let screenName: String?
+    /// `event` only: the editor's property conditions, ALL of which must hold
+    /// ("cart_value gte 150"). Empty or nil = none.
+    public let conditions: [InAppTriggerCondition]?
 
     private enum CodingKeys: String, CodingKey {
-        case type, event, attribute, value, screenName
+        case type, event, attribute, value, screenName, conditions
         case `operator`
     }
 
@@ -46,13 +49,14 @@ public struct InAppTrigger: Codable {
     /// read. It matches nothing - in particular it is not `immediate`.
     static let unreadableType = "unreadable"
 
-    init(type: String, event: String? = nil, attribute: String? = nil, operator op: String? = nil, value: AnyCodable? = nil, screenName: String? = nil) {
+    init(type: String, event: String? = nil, attribute: String? = nil, operator op: String? = nil, value: AnyCodable? = nil, screenName: String? = nil, conditions: [InAppTriggerCondition]? = nil) {
         self.type = type
         self.event = event
         self.attribute = attribute
         self.operator = op
         self.value = value
         self.screenName = screenName
+        self.conditions = conditions
     }
 
     /**
@@ -69,6 +73,41 @@ public struct InAppTrigger: Codable {
         self.operator = try? c.decode(String.self, forKey: .operator)
         value = try? c.decode(AnyCodable.self, forKey: .value)
         screenName = try? c.decode(String.self, forKey: .screenName)
+        // Conditions sent but unreadable FAIL CLOSED: an unknown operator matches
+        // nothing, so the trigger never fires on a condition it could not read.
+        if c.contains(.conditions), (try? c.decodeNil(forKey: .conditions)) != true {
+            conditions = (try? c.decode([InAppTriggerCondition].self, forKey: .conditions))
+                ?? [InAppTriggerCondition(property: "$unreadable", operator: Self.unreadableType, value: nil)]
+        } else {
+            conditions = nil
+        }
+    }
+}
+
+/// One property condition of an `event` trigger (the web SDK's and Android's
+/// shape: `property`, `operator`, `value`).
+public struct InAppTriggerCondition: Codable {
+    public let property: String
+    /// Backticked: `operator` is a Swift keyword.
+    public let `operator`: String?
+    public let value: AnyCodable?
+
+    private enum CodingKeys: String, CodingKey {
+        case property, value
+        case `operator`
+    }
+
+    public init(property: String, operator op: String?, value: AnyCodable?) {
+        self.property = property
+        self.operator = op
+        self.value = value
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        property = (try? c.decode(String.self, forKey: .property)) ?? ""
+        self.operator = try? c.decode(String.self, forKey: .operator)
+        value = try? c.decode(AnyCodable.self, forKey: .value)
     }
 }
 
@@ -163,6 +202,16 @@ public struct InAppCampaign: Codable {
      */
     public var customCode: Bool {
         contentPayload?.kind == "html" && contentPayload?.customCode == true
+    }
+
+    /**
+     "Tapping outside closes it": whether a tap on the dimmed backdrop of a
+     modal or fullscreen message closes it (`backdropDismissible` in its
+     content). HTML and native alike; absent means true. For native content
+     it is the same value as `NativeContent.backdropDismissible`.
+     */
+    public var backdropDismissible: Bool {
+        contentPayload?.backdropDismissible ?? true
     }
 
     public var content: InAppContent? {

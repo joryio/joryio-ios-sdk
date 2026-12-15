@@ -1660,31 +1660,54 @@ extension InAppMessagingManager {
     /// A trigger's own property condition. No condition matches on the event
     /// name alone; an UNKNOWN operator does not match - failing closed.
     static func triggerFilterMatches(_ trigger: InAppTrigger, _ properties: [String: Any]) -> Bool {
+        // The editor's property conditions ("cart_value gte 150"): ALL must hold.
+        for c in trigger.conditions ?? [] where !c.property.isEmpty {
+            if !conditionHolds(c.operator, readProperty(properties, c.property), c.value?.value) { return false }
+        }
         guard let attribute = trigger.attribute else { return true }
-        let actual = properties[attribute]
-        let expected = trigger.value?.value
-        switch trigger.`operator` {
-        case nil, "equals", "eq":
-            return String(describing: actual ?? "") == String(describing: expected ?? "")
-        case "not_equals", "neq":
-            return String(describing: actual ?? "") != String(describing: expected ?? "")
-        case "greater_than", "gt":
-            return Self.number(actual) > Self.number(expected)
-        case "less_than", "lt":
-            return Self.number(actual) < Self.number(expected)
-        case "contains":
-            return String(describing: actual ?? "").contains(String(describing: expected ?? ""))
-        case "exists":
-            return actual != nil
-        default:
-            return false
+        return conditionHolds(trigger.operator, properties[attribute], trigger.value?.value)
+    }
+
+    /// A property by name, or by a dotted path for a nested one (`cart.total`).
+    private static func readProperty(_ properties: [String: Any], _ path: String) -> Any? {
+        if let v = properties[path] { return v }
+        var cur: Any? = properties
+        for part in path.split(separator: ".") {
+            guard let dict = cur as? [String: Any] else { return nil }
+            cur = dict[String(part)]
+        }
+        return cur
+    }
+
+    /// One condition - the web SDK's inAppConditionHolds and Android's: numbers
+    /// compare as numbers; an UNKNOWN operator does not match (fail closed).
+    static func conditionHolds(_ op: String?, _ actual: Any?, _ expected: Any?) -> Bool {
+        let present = actual != nil && !(actual is NSNull)
+        let a = Self.number(actual)
+        let b = Self.number(expected)
+        let bothNumbers = !a.isNaN && !b.isNaN
+        func text(_ v: Any?) -> String { v.map { String(describing: $0) } ?? "" }
+        let same = bothNumbers ? a == b : text(actual) == text(expected)
+        switch op {
+        case nil, "equals", "eq": return same
+        case "not_equals", "neq": return !same
+        case "greater_than", "gt": return present && bothNumbers && a > b
+        case "gte": return present && bothNumbers && a >= b
+        case "less_than", "lt": return present && bothNumbers && a < b
+        case "lte": return present && bothNumbers && a <= b
+        case "contains": return text(actual).contains(text(expected))
+        case "not_contains": return !text(actual).contains(text(expected))
+        case "exists": return present
+        case "not_exists": return !present
+        default: return false
         }
     }
 
     private static func number(_ v: Any?) -> Double {
-        if let d = v as? Double { return d }
+        if let d = v as? Double { return d.isFinite ? d : .nan }
         if let i = v as? Int { return Double(i) }
-        if let s = v as? String, let d = Double(s) { return d }
+        if let n = v as? NSNumber, !(v is Bool) { return n.doubleValue }
+        if let s = v as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty, let d = Double(s.trimmingCharacters(in: .whitespaces)) { return d }
         return .nan
     }
 
